@@ -3,16 +3,14 @@ import torch
 import os
 from pathlib import Path
 import logging
+import gc
 
 # ---------------- LOGGING ----------------
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # ---------------- CONFIG ----------------
-# IndicTransToolkit disabled (Windows-safe fallback)
-HAS_INDIC_TOOLKIT = False
-IndicProcessor = None
-logger.info("Using fallback preprocessing with num_beams=5 (Windows-safe)")
+logger.info("Running on CPU mode (Optimized for speed & RAM)")
 
 # ---------------- ENV ----------------
 env_file = Path(__file__).parent.parent / ".env"
@@ -27,69 +25,64 @@ if env_file.exists():
 hf_token = os.getenv("HF_TOKEN")
 
 # ---------------- MODEL CACHE ----------------
-_models = {}
-_models_loaded = False
-_load_error = None
+_active_model_type = None  # Tracks "en" or "hi"
+_tokenizer = None
+_model = None
 
+def _load_model(target_is_hindi: bool):
+    """Loads only the required model to save RAM on CPU"""
+    global _tokenizer, _model, _active_model_type
+    
+    required_type = "hi" if target_is_hindi else "en"
+    
+    if _active_model_type == required_type:
+        return _tokenizer, _model
 
-def _load_models():
-    """Load IndicTrans2 Sanskrit → English model once"""
-    global _models_loaded, _load_error
+    # Clear memory before switching
+    _tokenizer = None
+    _model = None
+    gc.collect()
 
-    if _models_loaded:
-        return _models
+    model_name = (
+        "ai4bharat/indictrans2-indic-indic-dist-320M" if target_is_hindi 
+        else "ai4bharat/indictrans2-indic-en-dist-200M"
+    )
 
-    logger.info("Attempting to load translation models...")
-
+    logger.info(f"Loading {required_type.upper()} model...")
+    
     try:
-        model_name = "ai4bharat/indictrans2-indic-en-dist-200M"
-
-        _models["tokenizer_sa_en"] = AutoTokenizer.from_pretrained(
-            model_name,
-            trust_remote_code=True,
-            token=hf_token
+        # Optimization: low_cpu_mem_usage prevents RAM spikes during load
+        _tokenizer = AutoTokenizer.from_pretrained(
+            model_name, trust_remote_code=True, token=hf_token
         )
-
-        _models["model_sa_en"] = AutoModelForSeq2SeqLM.from_pretrained(
-            model_name,
-            trust_remote_code=True,
-            token=hf_token
+        _model = AutoModelForSeq2SeqLM.from_pretrained(
+            model_name, 
+            trust_remote_code=True, 
+            token=hf_token,
+            low_cpu_mem_usage=True 
         )
-
-        logger.info("Sanskrit-English model loaded successfully")
-        _models_loaded = True
-
+        _active_model_type = required_type
     except Exception as e:
-        _load_error = str(e)
-        logger.error(f"Failed to load Sanskrit-English model: {_load_error}")
-        _models["tokenizer_sa_en"] = None
-        _models["model_sa_en"] = None
-
-    return _models
-
+        logger.error(f"Load error: {e}")
+        
+    return _tokenizer, _model
 
 def translate(text: str, target_lang="English") -> str:
-    """Translate Sanskrit text to English using IndicTrans2"""
-
+    """Translate Sanskrit to English or Hindi"""
     if not text or not text.strip():
         return ""
 
-    models = _load_models()
-
-    tokenizer = models.get("tokenizer_sa_en")
-    model = models.get("model_sa_en")
+    is_hindi = target_lang.lower() == "hindi"
+    tokenizer, model = _load_model(is_hindi)
 
     if tokenizer is None or model is None:
-        logger.warning("Model not available, returning original text")
         return text
 
     src_lang = "san_Deva"
-    tgt_lang = "eng_Latn"
+    tgt_lang = "hin_Deva" if is_hindi else "eng_Latn"
 
     try:
-        logger.info(f"Translating: {text[:50]}...")
-
-        # 🔴 CRITICAL FIX: BOTH language tags REQUIRED
+        # CRITICAL: Both tags required at start of string
         input_text = f"{src_lang} {tgt_lang} {text}"
 
         inputs = tokenizer(
@@ -101,24 +94,20 @@ def translate(text: str, target_lang="English") -> str:
         )
 
         with torch.no_grad():
+            # num_beams=2 is the 'Sweet Spot' for CPU (Balanced speed/quality)
             outputs = model.generate(
                 **inputs,
-                num_beams=5,
+                num_beams=2,
                 max_length=512,
                 early_stopping=True
             )
 
         decoded = tokenizer.batch_decode(outputs, skip_special_tokens=True)[0]
 
-        # Clean any leftover tags
-        decoded = (
-            decoded.replace("eng_Latn", "")
-            .replace("san_Deva", "")
-            .strip()
-        )
-
-        logger.info(f"Translation successful: {decoded[:50]}...")
-        return decoded if decoded else text
+        # Clean tags from the output
+        final_text = decoded.replace(tgt_lang, "").replace(src_lang, "").strip()
+        
+        return final_text if final_text else text
 
     except Exception as e:
         logger.error(f"Translation error: {e}")
