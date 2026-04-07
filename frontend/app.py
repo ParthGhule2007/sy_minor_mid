@@ -1,6 +1,7 @@
 import streamlit as st
 import requests
-import time
+
+REQUEST_TIMEOUT_SECONDS = 180
 
 st.set_page_config(page_title="Sanskrit OCR & Translation", layout="wide")
 st.title("Sanskrit OCR & Translation System")
@@ -48,16 +49,26 @@ if st.button("Translate", key="translate_btn"):
                     "http://127.0.0.1:8000/process",
                     files=files,
                     data=data_form,
-                    timeout=30
+                    timeout=(10, REQUEST_TIMEOUT_SECONDS)
                 )
                 
                 if res.status_code == 200:
                     data = res.json()
                     st.subheader("Sanskrit Text (OCR)")
-                    st.write(data["recognized_sanskrit"])
+                    st.text_area(
+                        "Recognized Sanskrit",
+                        data["recognized_sanskrit"],
+                        height=260,
+                        disabled=True
+                    )
 
                     st.subheader(f"Translation to {lang}")
-                    st.success(data["translated_text"])
+                    st.text_area(
+                        f"Translation ({lang})",
+                        data["translated_text"],
+                        height=220,
+                        disabled=True
+                    )
                 elif res.status_code == 400:
                     st.error(f"Bad request: {res.json().get('detail', res.text)}")
                 elif res.status_code == 500:
@@ -66,7 +77,10 @@ if st.button("Translate", key="translate_btn"):
                     st.error(f"Unexpected error {res.status_code}: {res.text}")
             
             except requests.exceptions.Timeout:
-                st.error("Request timed out. The server may be overloaded or unavailable.")
+                st.error(
+                    f"Request timed out after {REQUEST_TIMEOUT_SECONDS} seconds. "
+                    "Long Hindi translations can take longer on CPU, so please try again after the backend finishes or increase the timeout further."
+                )
             except requests.exceptions.ConnectionError:
                 st.error("Could not connect to server at http://127.0.0.1:8000. Is the FastAPI server running?")
                 st.info("Start the server with: python run_server.py")

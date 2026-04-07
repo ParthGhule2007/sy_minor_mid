@@ -1,7 +1,7 @@
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from Backend.ocr_agent import ocr_agent
 from Backend.translate_agent import translate
-from Backend.utils import clean_text, save_to_history, load_history
+from Backend.utils import clean_text, save_to_history, load_history, contains_devanagari, split_text_for_translation
 import os
 import logging
 #test commit
@@ -33,8 +33,17 @@ async def process_sanskrit(file: UploadFile = File(...), lang: str = Form("Engli
             if not raw_text.strip():
                 raise HTTPException(status_code=400, detail="No text detected in the image.")
 
-            # 3. Translate the recognized text
-            translated_text = translate(raw_text, target_lang=lang)
+            if not contains_devanagari(raw_text):
+                raise HTTPException(status_code=400, detail="Detected text is not in Devanagari script.")
+
+            # 3. Translate the recognized text line by line to preserve structure
+            translation_units = split_text_for_translation(raw_text)
+            translated_lines = [
+                translate(unit, target_lang=lang)
+                for unit in translation_units
+                if unit.strip()
+            ]
+            translated_text = "\n".join(line for line in translated_lines if line.strip()).strip()
             logger.info(f"Translation completed")
 
             # 4. Save to history
